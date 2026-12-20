@@ -89,7 +89,10 @@ pip install -r requirements.txt
   --start 6 --duration 20 --stride 4 --recompute `
   --out "output\tesla_real3d_city_jiaoda.mp4"
 
-# Step 2: 重烘焙 2.34 cm/px 超清正射路面、53 车 4K 实拍贴图集、8K 推扫立面与 4K 实景天空穹顶
+# Step 2: 构建并优化 4D Gaussian Splatting 动静态场景检查点 (`output\poc_route1_4dgs\jiaoda_4dgs_clean.npz`)
+.\.venv\Scripts\python.exe scripts\run_fsd15_4dgs_poc.py --stage build_4dgs
+
+# Step 3: 重烘焙 2.34 cm/px 超清正射路面、53 车 4K 实拍贴图集、8K 推扫立面与 4K 实景天空穹顶
 .\.venv\Scripts\python.exe scripts\rebake_hd_world_and_cars.py
 .\.venv\Scripts\python.exe scripts\rebake_pushbroom_facades_v3.py
 .\.venv\Scripts\python.exe scripts\build_orv_sky_and_calib.py
@@ -112,7 +115,9 @@ pip install -r requirements.txt
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_fsd15_4dgs_poc.py `
-  --out "output\tesla_fsd15_v4_orv_dashsplat_fused.mp4"
+  --stage render_video `
+  --out-pure "output\tesla_fsd15_v4_orv_dashsplat_fused.mp4" `
+  --out-verified "output\tesla_fsd15_v4_orv_dashsplat_fused_verified.mp4"
 ```
 
 ---

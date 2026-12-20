@@ -280,7 +280,7 @@ def _fuse_multi_angle_facade_stack(
         if len(far_cols) > 0:
             c_start = int(far_cols[0])
             n_far = W - c_start
-            tiled_far = np.resize(donor_pal, (H, ((n_far // dp_w) + 2) * dp_w, 3))[:, :n_far].astype(np.float32)
+            tiled_far = np.tile(donor_pal, (1, (n_far // dp_w) + 2, 1))[:, :n_far].astype(np.float32)
             # Match far-avenue overall luminance/tint gently to `side_tint_rgb` + observed front-cam far colors
             alpha_far = np.clip((wz_cols[c_start:] - 130.0) / 14.0, 0.0, 1.0)[None, :, None].astype(np.float32)
             # Keep real front-cam observations where strong (`eff_w.sum(axis=0) > 0.02`), blend donor smoothly elsewhere
@@ -292,7 +292,7 @@ def _fuse_multi_angle_facade_stack(
         near_cols = np.where(wz_cols < 8.0)[0]
         if len(near_cols) > 0:
             c_end = int(near_cols[-1]) + 1
-            tiled_near = donor_pal[:, :c_end].astype(np.float32)
+            tiled_near = np.tile(donor_pal, (1, (c_end // dp_w) + 2, 1))[:, :c_end].astype(np.float32)
             alpha_near = np.clip((8.0 - wz_cols[:c_end]) / 10.0, 0.0, 1.0)[None, :, None].astype(np.float32)
             obs_s_n = np.clip(eff_w[:, :, :c_end].sum(axis=0) * 35.0, 0.0, 0.75)[:, :, None]
             bw_n = alpha_near * (1.0 - obs_s_n)
@@ -965,6 +965,7 @@ def main():
     cv2.imwrite(mega_path, cv2.cvtColor(mega_atlas, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 96])
 
     meta_out = {
+        "source_scene_json": os.path.basename(scene_path),
         "ortho_hd_png": ortho_hd_path,
         "ortho_hd_bounds": [ox_min, ox_max, oz_min, oz_max],
         "facade_left_8k": os.path.join(out_dir, "facade_left_8k.png"),

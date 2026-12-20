@@ -1358,11 +1358,21 @@ class FSD15WorldRenderer4DGS:
         self.ssaa_h = ssaa_h
 
         root_dir = os.path.dirname(os.path.dirname(os.path.abspath(scene_json_path)))
+        req_scene_base = os.path.basename(os.path.abspath(scene_json_path))
+        req_scene_stem = os.path.splitext(req_scene_base)[0]
+        hd_meta = None
         if hd_meta_path is None:
-            cand_meta = os.path.join(root_dir, "output", "hd_rebake", "hd_rebake_meta.json")
+            scoped_meta = os.path.join(root_dir, "output", "hd_rebake", f"{req_scene_stem}_hd_rebake_meta.json")
+            cand_meta = scoped_meta if os.path.exists(scoped_meta) else os.path.join(root_dir, "output", "hd_rebake", "hd_rebake_meta.json")
             if os.path.exists(cand_meta):
-                hd_meta_path = cand_meta
-        hd_meta = json.load(open(hd_meta_path, "r", encoding="utf-8")) if (hd_meta_path and os.path.exists(hd_meta_path)) else None
+                with open(cand_meta, "r", encoding="utf-8") as mf:
+                    cand_obj = json.load(mf)
+                meta_src = os.path.basename(cand_obj.get("source_scene_json", "real3d_city_jiaoda_mesh_scene.json"))
+                if meta_src == req_scene_base:
+                    hd_meta = cand_obj
+        elif hd_meta_path.lower() != "none" and os.path.exists(hd_meta_path):
+            with open(hd_meta_path, "r", encoding="utf-8") as mf:
+                hd_meta = json.load(mf)
         if hd_meta:
             print(f"[FSD15-HD-V2] Loaded Single-Best-View 8K Facades + 240m Road + Masked Real-Vehicle Mega-Atlas ({len(hd_meta.get('vehicle_slots', {}))} cars!)", flush=True)
 

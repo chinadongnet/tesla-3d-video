@@ -57,6 +57,7 @@ def run_verify_stills(
     difix_dir: str,
     out_dir: str,
     use_difix: bool = True,
+    hd_meta_path: str = None,
 ):
     os.makedirs(out_dir, exist_ok=True)
     has_difix = use_difix and os.path.exists(os.path.join(difix_dir, "unet", "diffusion_pytorch_model.safetensors"))
@@ -67,6 +68,7 @@ def run_verify_stills(
         gs4d_npz_path=gs4d_npz,
         calib_path=calib_json,
         difix_dir=difix_dir if has_difix else None,
+        hd_meta_path=hd_meta_path,
         render_w=1280,
         render_h=720,
         out_w=1920,
@@ -137,6 +139,7 @@ def run_render_video(
     out_verified_mp4: str,
     duration_sec: float = 10.0,
     out_fps: int = 24,
+    hd_meta_path: str = None,
 ):
     has_difix = os.path.exists(os.path.join(difix_dir, "unet", "diffusion_pytorch_model.safetensors"))
     if not has_difix:
@@ -147,6 +150,7 @@ def run_render_video(
         gs4d_npz_path=gs4d_npz,
         calib_path=calib_json,
         difix_dir=difix_dir,
+        hd_meta_path=hd_meta_path,
         render_w=1280,
         render_h=720,
         out_w=1920,
@@ -219,6 +223,7 @@ def main():
     ap.add_argument("--calib-json", default=os.path.join(ROOT_DIR, "config", "calibration.json"))
     ap.add_argument("--gs4d-npz", default=os.path.join(ROOT_DIR, "output", "poc_route1_4dgs", "jiaoda_4dgs_clean.npz"))
     ap.add_argument("--difix-dir", default=os.path.join(ROOT_DIR, "models", "difix_ref"))
+    ap.add_argument("--hd-meta", default=None, help="Optional HD rebake metadata JSON path (or 'none' to disable)")
     ap.add_argument("--stills-dir", default=os.path.join(ROOT_DIR, "output", "poc_route1_4dgs"))
     ap.add_argument("--opt-iters", type=int, default=280)
     ap.add_argument("--duration-sec", type=float, default=19.95)
@@ -247,6 +252,7 @@ def main():
             difix_dir=args.difix_dir,
             out_dir=args.stills_dir,
             use_difix=not args.no_difix,
+            hd_meta_path=args.hd_meta,
         )
 
     if args.stage in ("render_video", "all"):
@@ -258,6 +264,7 @@ def main():
             out_pure_mp4=args.out_pure,
             out_verified_mp4=args.out_verified,
             duration_sec=args.duration_sec,
+            hd_meta_path=args.hd_meta,
             out_fps=24,
         )
 

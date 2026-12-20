@@ -42,7 +42,7 @@ from fsd15_renderer_4dgs import (
     _build_real_overpass_mesh,
 )
 from gs4d_rasterizer import build_drone_camera_dict
-from gs4d_scene_engine import query_4d_actors_at_frame
+from gs4d_scene_engine import consolidate_4d_tracks, query_4d_actors_at_frame
 from highpoly_traffic_assets import build_highpoly_traffic_assets
 from tesla_model import build_tesla_model
 
@@ -75,7 +75,7 @@ def _calibrate_vehicle_albedo(cls: str, rgb_raw: list) -> list:
     ]
 
 
-def build_webgl_gpu_bundle(scene_json_path: str, gs4d_npz_path: str, calib_path: str, hd_meta_path: str):
+def build_webgl_gpu_bundle(scene_json_path: str, gs4d_npz_path: str, calib_path: str, hd_meta_path: str = None):
     """
     Pack all 3D meshes into one contiguous binary buffer (`world_pack.bin`) + gzipped JSON manifest
     (`world_scene.json.gz`) for instant upload into browser WebGL2 VRAM on RTX PRO 4500 Blackwell!
@@ -83,10 +83,29 @@ def build_webgl_gpu_bundle(scene_json_path: str, gs4d_npz_path: str, calib_path:
     t0 = time.time()
     scene = json.load(open(scene_json_path, "r", encoding="utf-8"))
     calib = json.load(open(calib_path, "r", encoding="utf-8"))
-    hd_meta = json.load(open(hd_meta_path, "r", encoding="utf-8")) if os.path.exists(hd_meta_path) else {}
+    req_scene_base = os.path.basename(os.path.abspath(scene_json_path))
+    req_scene_stem = os.path.splitext(req_scene_base)[0]
+    hd_meta = {}
+    if hd_meta_path is None:
+        scoped_meta = os.path.join(ROOT_DIR, "output", "hd_rebake", f"{req_scene_stem}_hd_rebake_meta.json")
+        cand_meta = scoped_meta if os.path.exists(scoped_meta) else os.path.join(ROOT_DIR, "output", "hd_rebake", "hd_rebake_meta.json")
+        if os.path.exists(cand_meta):
+            cand_obj = json.load(open(cand_meta, "r", encoding="utf-8"))
+            meta_src = os.path.basename(cand_obj.get("source_scene_json", "real3d_city_jiaoda_mesh_scene.json"))
+            if meta_src == req_scene_base:
+                hd_meta = cand_obj
+    elif hd_meta_path.lower() != "none" and os.path.exists(hd_meta_path):
+        hd_meta = json.load(open(hd_meta_path, "r", encoding="utf-8"))
 
-    data = np.load(gs4d_npz_path, allow_pickle=False)
-    actor_nodes = json.loads(str(data["actors_json"]))
+    if gs4d_npz_path and os.path.exists(gs4d_npz_path):
+        data = np.load(gs4d_npz_path, allow_pickle=False)
+        actor_nodes = json.loads(str(data["actors_json"]))
+        st_p = data["st_pos"]
+        st_c = data["st_rgb"]
+    else:
+        actor_nodes = consolidate_4d_tracks(scene["tracks"], scene["ego_frames"], fps=float(scene["meta"]["fps"]))
+        st_p = np.zeros((0, 3), dtype=np.float32)
+        st_c = np.zeros((0, 3), dtype=np.float32)
 
     active_spine = hd_meta.get("extended_spine", scene["spine"])
     ext_facs = hd_meta.get("extended_facades", {})
@@ -154,8 +173,6 @@ def build_webgl_gpu_bundle(scene_json_path: str, gs4d_npz_path: str, calib_path:
             }
 
     # 4. Sidewalk 3DGS Point Cloud Detail (subsampled cleanly for instant GPU point splatting)
-    st_p = data["st_pos"]
-    st_c = data["st_rgb"]
     keep_p = (st_p[:, 1] > 0.15) & (st_p[:, 1] < 2.50) & (np.abs(st_p[:, 0]) > 8.5) & (np.abs(st_p[:, 0]) < 14.2)
     sp_pos = st_p[keep_p][::2].astype(np.float32)
     sp_col = np.clip(st_c[keep_p][::2], 0.0, 1.0).astype(np.float32)
@@ -1334,7 +1351,7 @@ def main():
     ap.add_argument("--scene-json", default=os.path.join(ROOT_DIR, "output", "real3d_city_jiaoda_mesh_scene.json"))
     ap.add_argument("--gs4d-npz", default=os.path.join(ROOT_DIR, "output", "poc_route1_4dgs", "jiaoda_4dgs_clean.npz"))
     ap.add_argument("--calib-json", default=os.path.join(ROOT_DIR, "config", "calibration.json"))
-    ap.add_argument("--hd-meta", default=os.path.join(ROOT_DIR, "output", "hd_rebake", "hd_rebake_meta.json"))
+    ap.add_argument("--hd-meta", default=None, help="Optional HD rebake metadata JSON path (or 'none' to disable)")
     ap.add_argument("--difix-dir", default=os.path.join(ROOT_DIR, "models", "difix_ref"))
     ap.add_argument("--port", type=int, default=8766)
     ap.add_argument("--host", default="127.0.0.1")

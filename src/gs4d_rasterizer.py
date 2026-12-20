@@ -184,8 +184,14 @@ def rasterize_gaussians_cuda(
     else:
         bg_map = bg_image
 
+    def _bg_depth_3d() -> torch.Tensor:
+        if bg_depth_map is None:
+            return torch.full((1, H, W), far_z, device=device, dtype=torch.float32)
+        d_t = torch.as_tensor(bg_depth_map, device=device, dtype=torch.float32)
+        return d_t.unsqueeze(0).clone() if d_t.ndim == 2 else d_t.reshape(1, H, W).clone()
+
     if means3d.shape[0] == 0:
-        return bg_map.clone(), torch.zeros((1, H, W), device=device), torch.full((1, H, W), far_z, device=device)
+        return bg_map.clone(), torch.zeros((1, H, W), device=device), _bg_depth_3d()
 
     pos_w = torch.as_tensor(cam["pos_w"], device=device, dtype=torch.float32)
     W_cam = torch.stack(
@@ -211,7 +217,7 @@ def rasterize_gaussians_cuda(
 
     vis_idx = torch.where(in_frustum)[0]
     if vis_idx.numel() == 0:
-        return bg_map.clone(), torch.zeros((1, H, W), device=device), torch.full((1, H, W), far_z, device=device)
+        return bg_map.clone(), torch.zeros((1, H, W), device=device), _bg_depth_3d()
 
     t_v = t_cam[vis_idx]
     s_v = scales3d[vis_idx]

@@ -61,7 +61,7 @@ def _foe_ransac(pa: np.ndarray, pb: np.ndarray, iters: int = 800, thresh_px: flo
 
     if best_inl is None or best_cnt < 12:
         return None, 0.0, 0.0
-    _, _, vt = np.linalg.svd(lines[best_inl])
+    _, _, vt = np.linalg.svd(lines[best_inl], full_matrices=False)
     foe = vt[-1] / (vt[-1][2] + 1e-12)
     sign = float(np.sign(np.median(np.linalg.norm(pb_v[best_inl] - foe[:2], axis=1) - np.linalg.norm(pa_v[best_inl] - foe[:2], axis=1))))
     return foe[:2], best_cnt / float(len(lines)), sign

@@ -197,14 +197,14 @@ def _restore_pushbroom_facade(
         if len(far_cols) > 0:
             cs = int(far_cols[0])
             nf = W - cs
-            tiled_f = np.resize(donor_pal, (H, ((nf // dp_w) + 2) * dp_w, 3))[:, :nf].astype(np.float32)
+            tiled_f = np.tile(donor_pal, (1, (nf // dp_w) + 2, 1))[:, :nf].astype(np.float32)
             af = np.clip((wz_cols[cs:] - 128.0) / 12.0, 0.0, 1.0)[None, :, None].astype(np.float32)
             filled_4k[:, cs:] = np.clip(filled_4k[:, cs:].astype(np.float32) * (1.0 - af) + tiled_f * af, 0, 255).astype(np.uint8)
 
         near_cols = np.where(wz_cols < 9.0)[0]
         if len(near_cols) > 0:
             ce = int(near_cols[-1]) + 1
-            tiled_n = donor_pal[:, :ce].astype(np.float32)
+            tiled_n = np.tile(donor_pal, (1, (ce // dp_w) + 2, 1))[:, :ce].astype(np.float32)
             an = np.clip((9.0 - wz_cols[:ce]) / 9.0, 0.0, 1.0)[None, :, None].astype(np.float32)
             filled_4k[:, :ce] = np.clip(filled_4k[:, :ce].astype(np.float32) * (1.0 - an) + tiled_n * an, 0, 255).astype(np.uint8)
 

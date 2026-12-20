@@ -667,8 +667,10 @@ def reconstruct_textured_real3d_world(
         fac_rgb, fac_alpha = _inpaint_rgba_texture(
             fac_rgb_sum, fac_w_sum, max_blur_passes=(3, 7, 15, 31, 45), sharpen_amt=0.28
         )
+        os.makedirs(os.path.dirname(os.path.abspath(out_prefix)), exist_ok=True)
         fac_png = f"{out_prefix}_facade_{side_k}.png"
-        cv2.imwrite(fac_png, cv2.cvtColor(np.dstack([fac_rgb, fac_alpha]), cv2.COLOR_RGBA2BGRA))
+        if not cv2.imwrite(fac_png, cv2.cvtColor(np.dstack([fac_rgb, fac_alpha]), cv2.COLOR_RGBA2BGRA)):
+            raise IOError(f"Failed to write reconstructed facade texture: {fac_png}")
         print(f"  Baked sharp MVS {side_k} building facade -> {fac_png} (blocks={len(blocks)}, valid={(fac_w_sum > 1e-4).mean()*100:.1f}%)", flush=True)
 
         # Sample each block's real warm brick/stone side-wall color directly from its baked photo!
@@ -703,7 +705,8 @@ def reconstruct_textured_real3d_world(
         sharpen_amt=0.22,
     )
     ortho_png = f"{out_prefix}_ortho.png"
-    cv2.imwrite(ortho_png, cv2.cvtColor(np.dstack([ortho_rgb, ortho_alpha]), cv2.COLOR_RGBA2BGRA))
+    if not cv2.imwrite(ortho_png, cv2.cvtColor(np.dstack([ortho_rgb, ortho_alpha]), cv2.COLOR_RGBA2BGRA)):
+        raise IOError(f"Failed to write reconstructed ground orthophoto: {ortho_png}")
     print(f"  Baked real ground orthophoto -> {ortho_png}", flush=True)
 
     # Deduplicate real street tree trunk locations cleanly
@@ -748,6 +751,7 @@ def reconstruct_textured_real3d_world(
         json.dump(scene, f, ensure_ascii=False, separators=(",", ":"))
 
     if verify_img_path and verify_snapshot is not None:
+        os.makedirs(os.path.dirname(os.path.abspath(verify_img_path)), exist_ok=True)
         vfidx, vpose, vimgs, vdmaps, vsmaps = verify_snapshot
         _render_reprojection_check(rig, vimgs, smoothed_tracks, vfidx, vpose, verify_img_path)
         _render_depth_seg_diagnostic(vimgs, vdmaps, vsmaps, verify_img_path.replace(".jpg", "_depth_seg.jpg"))
