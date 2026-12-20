@@ -1,0 +1,44 @@
+# Python virtual environments & caches
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend dependencies
+node_modules/
+
+# Large model weights & checkpoints
+models/
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.ckpt
+*.gguf
+
+# Reconstructed local video / 8K texture / 4DGS point-cloud outputs
+output/
+external_repos/
+scratch/
+tmp/
+*.mp4
+*.avi
+*.mov
+*.npz
+
+# Secrets & local environment overrides
+.env
+.env.*
+*.pem
+*.key
+
+# OS / Editor metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
