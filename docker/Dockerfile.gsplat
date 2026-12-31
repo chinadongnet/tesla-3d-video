@@ -1,0 +1,20 @@
+FROM docker.m.daocloud.io/nvidia/cuda:12.9.1-devel-ubuntu22.04
+
+COPY --from=condaforge/miniforge3:24.11.3-2 /opt/conda /opt/conda
+
+ENV CUDA_HOME=/usr/local/cuda
+ENV PATH=/opt/conda/bin:/usr/local/cuda/bin:${PATH}
+ENV TORCH_CUDA_ARCH_LIST="12.0"
+ENV MAX_JOBS=8
+ENV PIP_DEFAULT_TIMEOUT=120
+
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+       --upgrade pip setuptools wheel packaging ninja
+
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+       torch==2.9.1 torchvision
+
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+       numpy scipy pillow opencv-python-headless plyfile jaxtyping rich "gsplat==1.5.3"
+
+WORKDIR /workspace

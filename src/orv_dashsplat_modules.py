@@ -136,7 +136,7 @@ class TemporalStabilizer3D:
         self,
         device: torch.device,
         alpha: float = 0.70,
-        alpha_mover: float = 0.44,
+        alpha_mover: float = 0.0,
         depth_tol: float = 0.045,
         clamp_gamma: float = 1.25,
         static_gamma: float = 1.85,
