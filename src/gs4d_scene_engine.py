@@ -135,7 +135,17 @@ def consolidate_4d_tracks(raw_tracks: List[dict], ego_frames: List[dict], fps: f
         x_lat = dx_m * c_e - dz_m * s_e
 
         is_veh = cls in ("sedan", "suv", "truck", "bus")
-        if is_veh and (disp < 1.45 and spd < 0.72) and abs(x_lat) > 3.6:
+        # Exclude any false vehicle detection sitting out on the tree-lined pedestrian sidewalk (`|x_lat| > 9.35m`)!
+        if is_veh and abs(x_lat) > 9.35:
+            continue
+        is_curb_zone = (x_lat < -8.35) or (x_lat > 9.40)
+        explicit_curb = tr.get("is_curb_parked")
+        is_truly_parked = (
+            (bool(explicit_curb) and is_curb_zone)
+            if explicit_curb is not None
+            else (is_veh and is_curb_zone and (disp < 1.65 and spd < 0.78))
+        )
+        if is_veh and is_truly_parked and is_curb_zone:
             parked_candidates.append(
                 {
                     "id": int(tr["id"]),
@@ -274,11 +284,12 @@ def query_4d_actors_at_frame(nodes: List[dict], fidx: int, ex: float, ez: float,
                 "braking": braking,
                 "fade": fade,
                 "is_parked": nd["is_parked"],
+                "n_kfs": len(nd.get("kfs", [])) if not nd["is_parked"] else int(nd.get("n_obs", 999)),
             }
         )
 
-    # Non-overlap filter (parked vehicles & closer moving vehicles take priority)
-    raw_active.sort(key=lambda o: (0 if not o["is_parked"] else 1, math.hypot(o["xw"] - ex, o["zw"] - ez)))
+    # Time-invariant priority order (parked & longest-tracked primary trajectories always win, preventing 1-frame rank swaps!)
+    raw_active.sort(key=lambda o: (0 if o["is_parked"] else 1, -o["n_kfs"], o["id"]))
     placed_vehs = []
     placed_riders = []
     final_objs = []
@@ -290,7 +301,7 @@ def query_4d_actors_at_frame(nodes: List[dict], fidx: int, ex: float, ez: float,
             for pv in placed_vehs:
                 ddx, ddz = obj["xw"] - pv["xw"], obj["zw"] - pv["zw"]
                 cp, sp = math.cos(pv["yaw"]), math.sin(pv["yaw"])
-                if abs(ddx * cp - ddz * sp) < 1.82 and abs(ddx * sp + ddz * cp) < 4.25:
+                if abs(ddx * cp - ddz * sp) < 1.92 and abs(ddx * sp + ddz * cp) < 5.10:
                     overlap = True
                     break
             if overlap:

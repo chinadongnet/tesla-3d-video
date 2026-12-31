@@ -479,14 +479,145 @@ def _build_wheel_mesh(side_sign: float) -> Dict[str, Tuple[np.ndarray, np.ndarra
     }
 
 
+def _merge_faceted(part_list: List[Tuple[np.ndarray, np.ndarray]]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Merge faceted meshes keeping razor-sharp per-triangle flat normals (essential for Cybertruck!)."""
+    all_v, all_n, all_f = [], [], []
+    offset = 0
+    for v, f in part_list:
+        if len(v) == 0 or len(f) == 0:
+            continue
+        v32 = np.asarray(v, dtype=np.float32)
+        f32 = np.asarray(f, dtype=np.uint32)
+        p0, p1, p2 = v32[f32[:, 0]], v32[f32[:, 1]], v32[f32[:, 2]]
+        fn = np.cross(p1 - p0, p2 - p0)
+        fn = fn / np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-8)
+        nv_flat = np.empty((len(f32) * 3, 3), dtype=np.float32)
+        nn_flat = np.empty((len(f32) * 3, 3), dtype=np.float32)
+        nv_flat[0::3], nv_flat[1::3], nv_flat[2::3] = p0, p1, p2
+        nn_flat[0::3], nn_flat[1::3], nn_flat[2::3] = fn, fn, fn
+        nf_flat = np.arange(offset, offset + len(f32) * 3, dtype=np.uint32).reshape(-1, 3)
+        all_v.append(nv_flat)
+        all_n.append(nn_flat)
+        all_f.append(nf_flat)
+        offset += len(f32) * 3
+    if not all_v:
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint32)
+    return np.vstack(all_v), np.vstack(all_n), np.vstack(all_f)
+
+
+def build_cybertruck_static_parts() -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """
+    Build iconic Tesla Cybertruck origami-faceted stainless exoskeleton in the exact same
+    Y-up (+Z forward, +X left) local coordinates & wheelbase (`z = +-1.44m`) so existing
+    steering/spinning wheel rigs swap cleanly at 0ms!
+    """
+    def _quad_part(q0, q1, q2, q3):
+        v = np.array([q0, q1, q2, q3], dtype=np.float32)
+        f = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32)
+        return v, f
+
+    # Key longitudinal profile stations: (z, w_bot, y_bot, w_belt, y_belt, w_top, y_top)
+    # Rear tailgate (-2.48) -> Bed/C-pillar (-1.40) -> Roof Apex (+0.12) -> Base of windshield (+1.48) -> Frunk nose (+2.46)
+    st = [
+        (-2.48, 0.90, 0.42, 0.97, 1.24, 0.78, 1.28),  # 0: Rear tailgate
+        (-1.42, 0.94, 0.34, 0.99, 1.22, 0.76, 1.48),  # 1: Mid tonneau vault
+        ( 0.12, 0.95, 0.34, 0.99, 1.18, 0.70, 1.78),  # 2: Iconic sharp triangular roof apex!
+        ( 1.52, 0.94, 0.34, 0.98, 1.04, 0.76, 1.12),  # 3: Base of raked windshield / frunk crease
+        ( 2.46, 0.84, 0.42, 0.92, 0.96, 0.82, 0.98),  # 4: Front stainless nose
+    ]
+
+    body_parts = []
+    glass_parts = []
+    trim_parts = []
+
+    for i in range(len(st) - 1):
+        z0, wb0, yb0, wbl0, ybl0, wt0, yt0 = st[i]
+        z1, wb1, yb1, wbl1, ybl1, wt1, yt1 = st[i + 1]
+        for sgn in (+1.0, -1.0):
+            # Lower flat stainless doors / fenders (beltline to rocker)
+            p_b0 = (sgn * wb0, yb0, z0);   p_b1 = (sgn * wb1, yb1, z1)
+            p_m0 = (sgn * wbl0, ybl0, z0); p_m1 = (sgn * wbl1, ybl1, z1)
+            p_t0 = (sgn * wt0, yt0, z0);   p_t1 = (sgn * wt1, yt1, z1)
+            if sgn > 0:
+                body_parts.append(_quad_part(p_b0, p_b1, p_m1, p_m0))
+            else:
+                body_parts.append(_quad_part(p_b1, p_b0, p_m0, p_m1))
+
+            # Upper sail-pillar / side windows: i==1 (rear cabin window) & i==2 (front cabin window)
+            if i in (1, 2):
+                # Stainless sail/A-pillar frame + inset dark armored side glass
+                if sgn > 0:
+                    glass_parts.append(_quad_part(p_m0, p_m1, p_t1, p_t0))
+                else:
+                    glass_parts.append(_quad_part(p_m1, p_m0, p_t0, p_t1))
+            else:
+                if sgn > 0:
+                    body_parts.append(_quad_part(p_m0, p_m1, p_t1, p_t0))
+                else:
+                    body_parts.append(_quad_part(p_m1, p_m0, p_t0, p_t1))
+
+        # Top surface: i==0,1 = dark ribbed vault tonneau cover; i==2 = giant flat windshield glass; i==3 = stainless frunk hood
+        tl0, tr0 = (wt0, yt0, z0), (-wt0, yt0, z0)
+        tl1, tr1 = (wt1, yt1, z1), (-wt1, yt1, z1)
+        if i == 2:
+            glass_parts.append(_quad_part(tr0, tl0, tl1, tr1))
+        elif i in (0, 1):
+            trim_parts.append(_quad_part(tr0, tl0, tl1, tr1))
+        else:
+            body_parts.append(_quad_part(tr0, tl0, tl1, tr1))
+
+        # Flat underbody pan
+        bl0, br0 = (wb0, yb0, z0), (-wb0, yb0, z0)
+        bl1, br1 = (wb1, yb1, z1), (-wb1, yb1, z1)
+        trim_parts.append(_quad_part(bl0, br0, br1, bl1))
+
+    # Rear tailgate flat vertical stainless slab + Front flat nose fascia
+    z0, wb0, yb0, wbl0, ybl0, wt0, yt0 = st[0]
+    body_parts.append(_quad_part((wb0, yb0, z0), (-wb0, yb0, z0), (-wbl0, ybl0, z0), (wbl0, ybl0, z0)))
+    body_parts.append(_quad_part((wbl0, ybl0, z0), (-wbl0, ybl0, z0), (-wt0, yt0, z0), (wt0, yt0, z0)))
+    zf, wbf, ybf, wblf, yblf, wtf, ytf = st[-1]
+    body_parts.append(_quad_part((-wbf, ybf, zf), (wbf, ybf, zf), (wblf, yblf, zf), (-wblf, yblf, zf)))
+
+    # Matte black rugged bumpers, trapezoidal wheel-arch overfenders, angular mirrors & wheel wells
+    trim_parts.append(_make_box(0.0, 0.35, 2.48, 1.84, 0.24, 0.16))   # Front bumper
+    trim_parts.append(_make_box(0.0, 0.36, -2.50, 1.86, 0.26, 0.16))  # Rear bumper
+    for sgn in (+1.0, -1.0):
+        trim_parts.append(_make_box(sgn * 1.04, 1.08, 0.96, 0.14, 0.10, 0.16, rot_y=-sgn * 0.28))  # Angular mirror
+        for z_ax in (-1.44, 1.44):
+            trim_parts.append(_make_box(sgn * 0.98, 0.72, z_ax, 0.08, 0.14, 0.86))                # Flat fender flare top
+            trim_parts.append(_make_box(sgn * 0.98, 0.54, z_ax + 0.44, 0.08, 0.34, 0.12, rot_x=0.35))
+            trim_parts.append(_make_box(sgn * 0.98, 0.54, z_ax - 0.44, 0.08, 0.34, 0.12, rot_x=-0.35))
+            trim_parts.append(_make_ellipsoid(sgn * 0.76, 0.38, z_ax, 0.18, 0.40, 0.42, nu=12, nv=8))
+
+    # Signature full-width front white LED light bar & full-width rear crimson light bar!
+    headlight_parts = [_make_box(0.0, 0.94, 2.475, 1.82, 0.055, 0.045)]
+    taillight_parts = [_make_box(0.0, 1.21, -2.495, 1.88, 0.068, 0.045)]
+    blinker_l_parts = [_make_box(0.84, 0.82, 2.46, 0.22, 0.045, 0.05), _make_box(0.86, 1.12, -2.49, 0.22, 0.05, 0.04)]
+    blinker_r_parts = [_make_box(-0.84, 0.82, 2.46, 0.22, 0.045, 0.05), _make_box(-0.86, 1.12, -2.49, 0.22, 0.05, 0.04)]
+    plate_parts = [_make_box(0.0, 0.68, -2.505, 0.48, 0.14, 0.025)]
+
+    return {
+        "body": _merge_faceted(body_parts),
+        "glass": _merge_faceted(glass_parts),
+        "trim": _merge_faceted(trim_parts),
+        "headlights": _merge_faceted(headlight_parts),
+        "taillights": _merge_faceted(taillight_parts),
+        "blinker_l": _merge_faceted(blinker_l_parts),
+        "blinker_r": _merge_faceted(blinker_r_parts),
+        "plate": _merge_faceted(plate_parts),
+    }
+
+
 def build_tesla_model() -> dict:
     """
     Build the complete articulated 3D Tesla model dictionary:
       - static_parts: dict[part_name -> (verts, normals, faces)]
+      - cybertruck_parts: dict[part_name -> (verts, normals, faces)]
       - wheel_positions: dict[wheel_name -> (x, y, z, side_sign, is_front)]
       - wheel_meshes: {'left': ..., 'right': ...}
     """
     static_parts = _build_lower_body_and_cabin()
+    cybertruck_parts = build_cybertruck_static_parts()
     wheel_left = _build_wheel_mesh(+1.0)
     wheel_right = _build_wheel_mesh(-1.0)
 
@@ -498,6 +629,7 @@ def build_tesla_model() -> dict:
     }
     return {
         "static_parts": static_parts,
+        "cybertruck_parts": cybertruck_parts,
         "wheel_positions": wheel_positions,
         "wheel_meshes": {"left": wheel_left, "right": wheel_right},
     }

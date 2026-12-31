@@ -437,16 +437,34 @@ void main() {
 
 def _build_detailed_beijing_facade_mesh(spine: dict, fac_cfg: dict, side_sign: float, extrude_depth: float = 15.5) -> np.ndarray:
     """
-    Build 8K-textured Beijing 5-story brick apartment & commercial blocks across the full 253m avenue:
-      - Calibrated `15.2m / 15.4m` street-wall depth (`4.8m` wide Beijing sidewalk behind curb trees!)
-      - Full 5-story height (`14.8..16.4m`) with recessed weathered tar/concrete rooftop slab
-      - Subtle `+0.34m` weathered masonry parapet coping & rooftop stairwell access penthouses!
+    Build 8K-textured Beijing 5-story brick apartment & commercial blocks across the full avenue:
+      - Calibrated street-wall depth with recessed weathered tar/concrete rooftop slab & parapet coping
+      - Intersection / sharp-turn automatic plaza opening: splits facade blocks cleanly before & after
+        high-curvature turn zones (`|Δpsi|` >= 12 deg over 18m or inner-turn radius < 2.2 * lat) so walls
+        never self-intersect, fold inside-out, or seal off city intersections!
+      - Gentle-curve inner-side depth clamping so back walls never fold across tight bends.
     """
     sx = np.array(spine["x"], dtype=np.float64)
     sz = np.array(spine["z"], dtype=np.float64)
-    sp = np.array(spine["psi"], dtype=np.float64)
+    sp = np.unwrap(np.array(spine["psi"], dtype=np.float64))
     h_max = float(fac_cfg["h_tex_max"])
     n = len(sx)
+    if n < 2:
+        return np.zeros((0, 12), dtype=np.float32)
+
+    # Arc-length & smoothed signed curvature `kappa[i] = dpsi / ds` for intersection opening & anti-fold
+    ds_seg = np.maximum(np.hypot(np.diff(sx), np.diff(sz)), 1e-4)
+    s_arc = np.concatenate([[0.0], np.cumsum(ds_seg)])
+    win = min(8, max(2, n // 12))
+    kappa = np.zeros(n, dtype=np.float64)
+    turn_deg_18m = np.zeros(n, dtype=np.float64)
+    for i in range(n):
+        ia = max(0, i - win)
+        ib = min(n - 1, i + win)
+        arc_span = max(s_arc[ib] - s_arc[ia], 1e-3)
+        dpsi_w = sp[ib] - sp[ia]
+        kappa[i] = dpsi_w / arc_span
+        turn_deg_18m[i] = abs(dpsi_w) * (180.0 / math.pi) * (18.0 / max(arc_span, 6.0))
 
     blocks = fac_cfg.get("blocks", [])
     if not blocks:
@@ -463,10 +481,10 @@ def _build_detailed_beijing_facade_mesh(spine: dict, fac_cfg: dict, side_sign: f
             verts.append((p[0], p[1], p[2], nx, ny, nz, uv[0], uv[1], tr, tg, tb, is_tex))
 
     for b_idx, blk in enumerate(blocks):
-        i0 = max(0, int(blk["i0"]))
+        i0_raw = max(0, int(blk["i0"]))
         next_i0 = int(blocks[b_idx + 1]["i0"]) if (b_idx + 1 < len(blocks)) else int(blk["i1"])
-        i1 = min(n - 1, max(int(blk["i1"]), next_i0))
-        if i1 <= i0:
+        i1_raw = min(n - 1, max(int(blk["i1"]), next_i0))
+        if i1_raw <= i0_raw:
             continue
 
         lat_in = float(blk["lat"])
@@ -476,6 +494,39 @@ def _build_detailed_beijing_facade_mesh(spine: dict, fac_cfg: dict, side_sign: f
         par_tint = tuple(float(v * 0.88) for v in side_tint)
         vt = max(0.0, 1.0 - h_blk / h_max)
 
+        # Open high-curvature intersection / sharp-turn zones cleanly (with +-5m crosswalk plaza margin)
+        is_open = (turn_deg_18m >= 12.0) | ((side_sign * kappa * lat_in) >= 0.34)
+        if np.any(is_open):
+            open_idx = np.nonzero(is_open)[0]
+            open_s = s_arc[open_idx]
+            is_open_pad = is_open.copy()
+            for idx_k in range(i0_raw, i1_raw + 1):
+                if not is_open_pad[idx_k] and np.min(np.abs(open_s - s_arc[idx_k])) <= 5.0:
+                    is_open_pad[idx_k] = True
+            # Extract contiguous non-open sub-runs of at least 6m length
+            sub_runs = []
+            cur_s = None
+            for idx_k in range(i0_raw, i1_raw + 1):
+                if not is_open_pad[idx_k]:
+                    if cur_s is None:
+                        cur_s = idx_k
+                else:
+                    if cur_s is not None:
+                        if idx_k - 1 > cur_s and (s_arc[idx_k - 1] - s_arc[cur_s]) >= 6.0:
+                            sub_runs.append((cur_s, idx_k - 1))
+                        cur_s = None
+            if cur_s is not None and i1_raw > cur_s and (s_arc[i1_raw] - s_arc[cur_s]) >= 6.0:
+                sub_runs.append((cur_s, i1_raw))
+        else:
+            sub_runs = [(i0_raw, i1_raw)]
+
+        def _eff_depth(idx: int) -> float:
+            k_in = side_sign * kappa[idx]
+            if k_in > 0.002:
+                max_r = (0.72 / k_in) - lat_in
+                return float(np.clip(min(d_blk, max_r), 3.0, d_blk))
+            return d_blk
+
         def _pt(idx: int, lat_off: float, y: float):
             c_i, s_i = math.cos(sp[idx]), math.sin(sp[idx])
             l_s = side_sign * lat_off
@@ -484,55 +535,62 @@ def _build_detailed_beijing_facade_mesh(spine: dict, fac_cfg: dict, side_sign: f
         hp = h_blk + 0.34
         wp_t = 0.36
 
-        for i in range(i0, i1):
-            u0 = i / float(n - 1)
-            u1 = (i + 1) / float(n - 1)
-            c0, s0 = math.cos(sp[i]), math.sin(sp[i])
-            nx_in, nz_in = -side_sign * c0, side_sign * s0
+        for i0, i1 in sub_runs:
+            for i in range(i0, i1):
+                u0 = i / float(n - 1)
+                u1 = (i + 1) / float(n - 1)
+                c0, s0 = math.cos(sp[i]), math.sin(sp[i])
+                nx_in, nz_in = -side_sign * c0, side_sign * s0
+                d0 = _eff_depth(i)
+                d1 = _eff_depth(i + 1)
 
-            fb0 = _pt(i, lat_in, 0.0);             ft0 = _pt(i, lat_in, h_blk)
-            fb1 = _pt(i + 1, lat_in, 0.0);         ft1 = _pt(i + 1, lat_in, h_blk)
-            bb0 = _pt(i, lat_in + d_blk, 0.0);     bt0 = _pt(i, lat_in + d_blk, h_blk)
-            bb1 = _pt(i + 1, lat_in + d_blk, 0.0); bt1 = _pt(i + 1, lat_in + d_blk, h_blk)
+                fb0 = _pt(i, lat_in, 0.0);           ft0 = _pt(i, lat_in, h_blk)
+                fb1 = _pt(i + 1, lat_in, 0.0);       ft1 = _pt(i + 1, lat_in, h_blk)
+                bb0 = _pt(i, lat_in + d0, 0.0);      bt0 = _pt(i, lat_in + d0, h_blk)
+                bb1 = _pt(i + 1, lat_in + d1, 0.0);  bt1 = _pt(i + 1, lat_in + d1, h_blk)
 
-            _quad(fb0, fb1, ft1, ft0, (nx_in, 0.0, nz_in), (u0, 1.0), (u1, 1.0), (u1, vt), (u0, vt), side_tint, 1.0)
-            _quad(bb0, bt0, bt1, bb1, (-nx_in, 0.0, -nz_in), (0, 1), (0, 0), (1, 0), (1, 1), side_tint, 0.0)
+                _quad(fb0, fb1, ft1, ft0, (nx_in, 0.0, nz_in), (u0, 1.0), (u1, 1.0), (u1, vt), (u0, vt), side_tint, 1.0)
+                _quad(bb0, bt0, bt1, bb1, (-nx_in, 0.0, -nz_in), (0, 1), (0, 0), (1, 0), (1, 1), side_tint, 0.0)
 
-            ru0 = (i - i0) / float(max(1, i1 - i0))
-            ru1 = (i + 1 - i0) / float(max(1, i1 - i0))
-            _quad(ft0, ft1, bt1, bt0, (0.0, 1.0, 0.0), (ru0, 0.0), (ru1, 0.0), (ru1, 1.0), (ru0, 1.0), side_tint, 0.0)
+                ru0 = (i - i0) / float(max(1, i1 - i0))
+                ru1 = (i + 1 - i0) / float(max(1, i1 - i0))
+                _quad(ft0, ft1, bt1, bt0, (0.0, 1.0, 0.0), (ru0, 0.0), (ru1, 0.0), (ru1, 1.0), (ru0, 1.0), side_tint, 0.0)
 
-            pf0 = _pt(i, lat_in, hp);              pf1 = _pt(i + 1, lat_in, hp)
-            po0 = _pt(i, lat_in + wp_t, hp);       po1 = _pt(i + 1, lat_in + wp_t, hp)
-            pb0 = _pt(i, lat_in + wp_t, h_blk);    pb1 = _pt(i + 1, lat_in + wp_t, h_blk)
-            _quad(ft0, ft1, pf1, pf0, (nx_in, 0.0, nz_in), (0, 1), (1, 1), (1, 0), (0, 0), par_tint, 0.0)
-            _quad(pf0, pf1, po1, po0, (0.0, 1.0, 0.0), (0, 0), (1, 0), (1, 1), (0, 1), par_tint, 0.0)
-            _quad(pb0, po0, po1, pb1, (-nx_in, 0.0, -nz_in), (0, 1), (0, 0), (1, 0), (1, 1), par_tint, 0.0)
+                pf0 = _pt(i, lat_in, hp);            pf1 = _pt(i + 1, lat_in, hp)
+                po0 = _pt(i, lat_in + wp_t, hp);     po1 = _pt(i + 1, lat_in + wp_t, hp)
+                pb0 = _pt(i, lat_in + wp_t, h_blk);  pb1 = _pt(i + 1, lat_in + wp_t, h_blk)
+                _quad(ft0, ft1, pf1, pf0, (nx_in, 0.0, nz_in), (0, 1), (1, 1), (1, 0), (0, 0), par_tint, 0.0)
+                _quad(pf0, pf1, po1, po0, (0.0, 1.0, 0.0), (0, 0), (1, 0), (1, 1), (0, 1), par_tint, 0.0)
+                _quad(pb0, po0, po1, pb1, (-nx_in, 0.0, -nz_in), (0, 1), (0, 0), (1, 0), (1, 1), par_tint, 0.0)
 
-        c_s, s_s = math.cos(sp[i0]), math.sin(sp[i0])
-        _quad(_pt(i0, lat_in, 0.0), _pt(i0, lat_in + d_blk, 0.0), _pt(i0, lat_in + d_blk, h_blk), _pt(i0, lat_in, h_blk), (-s_s, 0.0, -c_s), (0, 1), (1, 1), (1, 0), (0, 0), side_tint, 0.0)
-        c_e, s_e = math.cos(sp[i1]), math.sin(sp[i1])
-        _quad(_pt(i1, lat_in, 0.0), _pt(i1, lat_in, h_blk), _pt(i1, lat_in + d_blk, h_blk), _pt(i1, lat_in + d_blk, 0.0), (s_e, 0.0, c_e), (0, 1), (0, 0), (1, 0), (1, 1), side_tint, 0.0)
+            d_start = _eff_depth(i0)
+            d_end = _eff_depth(i1)
+            c_s, s_s = math.cos(sp[i0]), math.sin(sp[i0])
+            _quad(_pt(i0, lat_in, 0.0), _pt(i0, lat_in + d_start, 0.0), _pt(i0, lat_in + d_start, h_blk), _pt(i0, lat_in, h_blk), (-s_s, 0.0, -c_s), (0, 1), (1, 1), (1, 0), (0, 0), side_tint, 0.0)
+            c_e, s_e = math.cos(sp[i1]), math.sin(sp[i1])
+            _quad(_pt(i1, lat_in, 0.0), _pt(i1, lat_in, h_blk), _pt(i1, lat_in + d_end, h_blk), _pt(i1, lat_in + d_end, 0.0), (s_e, 0.0, c_e), (0, 1), (0, 0), (1, 0), (1, 1), side_tint, 0.0)
 
-        if h_blk >= 12.0 and (i1 - i0) >= 14:
-            for frac_p in (0.33, 0.72):
-                im0 = i0 + int((i1 - i0) * frac_p) - 2
-                im1 = min(i1, im0 + 4)
-                pl0, pl1 = lat_in + 3.4, lat_in + 7.2
-                ph_top = h_blk + 2.20
-                cm, sm = math.cos(sp[im0]), math.sin(sp[im0])
-                nx_m, nz_m = -side_sign * cm, side_sign * sm
-                q00 = _pt(im0, pl0, h_blk); q10 = _pt(im1, pl0, h_blk)
-                q01 = _pt(im0, pl0, ph_top); q11 = _pt(im1, pl0, ph_top)
-                b00 = _pt(im0, pl1, h_blk); b10 = _pt(im1, pl1, h_blk)
-                b01 = _pt(im0, pl1, ph_top); b11 = _pt(im1, pl1, ph_top)
-                _quad(q00, q10, q11, q01, (nx_m, 0.0, nz_m), (0, 1), (1, 1), (1, 0), (0, 0), par_tint, 0.0)
-                _quad(q01, q11, b11, b01, (0.0, 1.0, 0.0), (0, 0), (1, 0), (1, 1), (0, 1), par_tint, 0.0)
-                _quad(b00, b01, b11, b10, (-nx_m, 0.0, -nz_m), (0, 1), (0, 0), (1, 0), (1, 1), par_tint, 0.0)
-                _quad(q00, q01, b01, b00, (-sm, 0.0, -cm), (0, 1), (0, 0), (1, 0), (1, 1), par_tint, 0.0)
-                _quad(q10, b10, b11, q11, (sm, 0.0, cm), (0, 1), (1, 1), (1, 0), (0, 0), par_tint, 0.0)
+            if h_blk >= 12.0 and (i1 - i0) >= 14 and min(d_start, d_end) >= 8.0:
+                for frac_p in (0.33, 0.72):
+                    im0 = i0 + int((i1 - i0) * frac_p) - 2
+                    im1 = min(i1, im0 + 4)
+                    if im1 <= im0:
+                        continue
+                    pl0, pl1 = lat_in + 3.4, lat_in + 7.2
+                    ph_top = h_blk + 2.20
+                    cm, sm = math.cos(sp[im0]), math.sin(sp[im0])
+                    nx_m, nz_m = -side_sign * cm, side_sign * sm
+                    q00 = _pt(im0, pl0, h_blk); q10 = _pt(im1, pl0, h_blk)
+                    q01 = _pt(im0, pl0, ph_top); q11 = _pt(im1, pl0, ph_top)
+                    b00 = _pt(im0, pl1, h_blk); b10 = _pt(im1, pl1, h_blk)
+                    b01 = _pt(im0, pl1, ph_top); b11 = _pt(im1, pl1, ph_top)
+                    _quad(q00, q10, q11, q01, (nx_m, 0.0, nz_m), (0, 1), (1, 1), (1, 0), (0, 0), par_tint, 0.0)
+                    _quad(q01, q11, b11, b01, (0.0, 1.0, 0.0), (0, 0), (1, 0), (1, 1), (0, 1), par_tint, 0.0)
+                    _quad(b00, b01, b11, b10, (-nx_m, 0.0, -nz_m), (0, 1), (0, 0), (1, 0), (1, 1), par_tint, 0.0)
+                    _quad(q00, q01, b01, b00, (-sm, 0.0, -cm), (0, 1), (0, 0), (1, 0), (1, 1), par_tint, 0.0)
+                    _quad(q10, b10, b11, q11, (sm, 0.0, cm), (0, 1), (1, 1), (1, 0), (0, 0), par_tint, 0.0)
 
-    return np.array(verts, dtype=np.float32)
+    return np.array(verts, dtype=np.float32) if verts else np.zeros((0, 12), dtype=np.float32)
 
 
 def _build_real_overpass_mesh(spine: dict, z_bridge: float = 151.5) -> np.ndarray:

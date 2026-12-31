@@ -33,6 +33,11 @@ from transformers import (
 )
 
 from camera_rectify import RectifiedCameraRig
+from vehicle_tracker_v5 import (
+    MultiCam4DVehicleTrackerV5,
+    RoadCorridorTopology,
+    fit_3d_vehicle_box_aligned,
+)
 from real3d_reconstruct import (
     COCO_TO_FSD,
     CS_BUILDING,
@@ -304,7 +309,8 @@ def reconstruct_textured_real3d_world(
 
     rect_w, rect_h = 640, 480
     rig = RectifiedCameraRig(calib, rect_w=rect_w, rect_h=rect_h)
-    tracker = Metric3DTracker()
+    topo = RoadCorridorTopology({"s": spine_s, "x": spine_x, "z": spine_z, "psi": spine_p})
+    tracker = MultiCam4DVehicleTrackerV5(topo=topo, fps=fps)
 
     cam_order = ("front", "back", "left_repeater", "right_repeater")
     cam_prios = {"front": 0, "back": 1, "left_repeater": 2, "right_repeater": 2}
@@ -385,55 +391,30 @@ def reconstruct_textured_real3d_world(
                     depth_vis[cam_name] = depth_m.copy()
                     seg_vis[cam_name] = seg.copy()
 
-                # A) Metric-Depth Point-Cloud Vehicle Fitting
+                # A) V5 Clipped-Aware 3D-to-2D Box-Aligned Vehicle Fitting
                 res_y = y_res[ci]
                 if res_y.boxes is not None and len(res_y.boxes) > 0:
                     xyxy = res_y.boxes.xyxy.cpu().numpy()
+                    confs = res_y.boxes.conf.cpu().numpy()
                     clss = res_y.boxes.cls.cpu().numpy().astype(int)
-                    for box, cid in zip(xyxy, clss):
-                        base_cls = COCO_TO_FSD.get(int(cid))
-                        if base_cls is None:
-                            continue
-                        x1, y1, x2, y2 = [int(np.clip(v, 0, rect_w - 1 if k % 2 == 0 else rect_h - 1)) for k, v in enumerate(box)]
-                        if (x2 - x1) < 10 or (y2 - y1) < 10:
-                            continue
-                        box_m = np.zeros((rect_h, rect_w), dtype=bool)
-                        box_m[y1:y2, x1:x2] = True
-                        inst_m = box_m & np.isin(seg, list(FSD_TO_CS_COMPAT[base_cls])) & rect_mask
-                        if np.count_nonzero(inst_m) < 30:
-                            ix1, ix2 = x1 + int(0.2 * (x2 - x1)), x2 - int(0.2 * (x2 - x1))
-                            iy1, iy2 = y1 + int(0.2 * (y2 - y1)), y2 - int(0.15 * (y2 - y1))
-                            inst_m = np.zeros((rect_h, rect_w), dtype=bool)
-                            inst_m[iy1:iy2, ix1:ix2] = True
-                            inst_m &= rect_mask
-                        clean_m = (cv2.erode(inst_m.astype(np.uint8), erode_k) > 0) & (~edge_mask)
-                        if np.count_nonzero(clean_m) < 25:
-                            clean_m = inst_m & (~edge_mask)
-                        if np.count_nonzero(clean_m) < 20:
-                            continue
-
-                        uc_i = int(np.clip(0.5 * (x1 + x2), 0, rect_w - 1))
-                        vb_i = int(np.clip(y2, 0, rect_h - 1))
-                        g_ray_d = float(cam_info["ground_z"][vb_i, uc_i]) if (y2 < rect_h - 16 and cam_info["ground_valid"][vb_i, uc_i]) else None
-
-                        pts_veh = c_pos[None, :] + depth_m[clean_m][:, None] * ray_z1[clean_m]
-                        fit = fit_3d_object_from_pointcloud(pts_veh, c_pos, base_cls, ppsi, px, pz, cam_name, ground_ray_dist=g_ray_d)
-                        if fit is None:
-                            continue
-                        # Tighten yaw_hint to prevent parked cars rotating slightly on noisy side depth
-                        if fit["yaw_hint"] is not None:
-                            pref_w = _wrap_angle(ppsi + (math.pi if fit["xv"] > 2.6 else 0.0))
-                            if abs(_wrap_angle(fit["yaw_hint"] - pref_w)) > math.radians(15.0):
-                                fit["yaw_hint"] = None
-
-                        fit["cam_prio"] = cam_prios[cam_name]
-                        fit["rgb"] = sample_vehicle_paint_rgb(img_bgr, inst_m)
-                        fit["braking"] = (
-                            detect_brake_lights_from_mask(img_bgr, inst_m)
-                            if (cam_name == "front" and fit["cls"] in ("sedan", "suv", "truck", "bus") and fit["zv"] > 3.0)
-                            else False
+                    for b_i, (box, cf, cid) in enumerate(zip(xyxy, confs, clss)):
+                        fit = fit_3d_vehicle_box_aligned(
+                            box_xyxy=box,
+                            conf=float(cf),
+                            raw_coco_cls=int(cid),
+                            seg_map=seg,
+                            depth_m=depth_m,
+                            edge_mask=edge_mask,
+                            img_bgr=img_bgr,
+                            cam_name=cam_name,
+                            rig=rig,
+                            ego_pose=(px, pz, ppsi),
+                            topo=topo,
+                            all_2d_boxes=xyxy,
+                            box_idx=b_i,
                         )
-                        tick_dets.append(fit)
+                        if fit is not None:
+                            tick_dets.append(fit)
 
                 # B) Ultra-Sharp Real-World Ground Orthophoto (tight near-mid range for zero blur!)
                 dyn_dil = cv2.dilate(dyn_mask.astype(np.uint8), dilate_dyn_k) > 0
@@ -501,7 +482,7 @@ def reconstruct_textured_real3d_world(
             if kf_store_imgs:
                 baked_keyframes.append((px, pz, ppsi, ps, kf_store_imgs, kf_store_masks))
 
-            tracker.update(fidx, stride * dt, (px, pz, ppsi), tick_dets)
+            tracker.step(fidx, stride * dt, tick_dets)
 
             if fidx == verify_target:
                 verify_snapshot = (fidx, (px, pz, ppsi), {c: rect_bgrs[c].copy() for c in cam_order}, depth_vis, seg_vis)
@@ -509,7 +490,7 @@ def reconstruct_textured_real3d_world(
             if (ti + 1) % 25 == 0 or (ti + 1) == len(tick_indices):
                 el = time.time() - t0
                 ab_f = prev_ab["front"] or (1.0, 0.0)
-                print(f"  [Real3D-Mesh {ti+1:3d}/{len(tick_indices)}] {(ti+1)/max(el,1e-3):.2f} ticks/s | tracks={len(tracker.tracks)} | front a={ab_f[0]:.2f}", flush=True)
+                print(f"  [Real3D-Mesh {ti+1:3d}/{len(tick_indices)}] {(ti+1)/max(el,1e-3):.2f} ticks/s | active_tracks={len(tracker.active)} | front a={ab_f[0]:.2f}", flush=True)
 
     clip.close()
 
@@ -715,8 +696,8 @@ def reconstruct_textured_real3d_world(
         if all(math.hypot(tx - kx, tz - kz) >= 7.5 for kx, kz in dedup_trees):
             dedup_trees.append((round(tx, 2), round(tz, 2)))
 
-    # Finalize accurate smoothed 3D vehicle tracks
-    smoothed_tracks = tracker.finalize(f_start, f_end)
+    # Finalize accurate V5 stitched & lane-aligned 3D vehicle tracks
+    smoothed_tracks = tracker.finalize_and_stitch(f_start, f_end)
 
     scene = {
         "meta": {
